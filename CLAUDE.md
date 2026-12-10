@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Project Overview
 
 This is a dual-project chess application consisting of:
-- **Chess-Challenge**: Raylib-based chess GUI client (.NET 6.0) with AI chat features
+- **Chess-Challenge**: Raylib-based chess GUI client (.NET 10.0) with AI chat features
 - **Chess-Backend**: ASP.NET Core 8.0 backend hosted on Render with SignalR, PostgreSQL, OpenAI/Groq, and ElevenLabs TTS
 
 ## Build & Run Commands
@@ -214,7 +214,7 @@ docker run -p 5000:5000 chess-backend
 4. Check logs for performance timing (⏱️ emoji prefixed)
 
 **Frontend:**
-- Standalone .NET 6 executable
+- Standalone .NET 10 executable
 - Update `appsettings.json`:
   - `Backend:ApiBaseUrl`: Point to Render backend
   - `Groq:ApiKey`: Add Groq API key for voice input (get from https://console.groq.com)

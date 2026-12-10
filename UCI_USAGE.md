@@ -24,7 +24,7 @@ dotnet publish -c Release -r win-x64 --self-contained false -p:UciBuild=true -o 
   Without it, the exe opens the GUI unless launched with `--uci`.
 - The folder gets `Chess-Challenge.exe`, `raylib.dll`, `resources/` and a `src/` snapshot of the engine code.
   `appsettings.json` is copied too but isn't used in UCI mode; delete it from the build folder.
-- `--self-contained false` needs the .NET 6 runtime installed. Use `--self-contained true` for an exe that runs on machines without it (much larger).
+- `--self-contained false` needs the .NET 10 runtime installed. Use `--self-contained true` for an exe that runs on machines without it (much larger).
 
 ## UCI Engine Usage
 
