@@ -11,6 +11,11 @@
     <SelfContained>false</SelfContained>
   </PropertyGroup>
 
+  <!-- dotnet publish ... -p:UciBuild=true  produces an exe that starts in UCI mode with no arguments -->
+  <PropertyGroup Condition="'$(UciBuild)' == 'true'">
+    <DefineConstants>$(DefineConstants);UCI_BUILD</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="OpenTK.Audio.OpenAL" Version="4.9.4" />
     <PackageReference Include="Raylib-cs" Version="4.5.0.2" />

@@ -14,7 +14,7 @@ public enum DifficultyLevel
 
 public class MainBot : IChessBot
 {
-    public static DifficultyLevel CURRENT_DIFFICULTY { get; set; } = DifficultyLevel.Medium;
+    public static DifficultyLevel CURRENT_DIFFICULTY { get; set; } = DifficultyLevel.Expert;
 
     // Difficulty-based configuration
     struct DifficultyConfig
@@ -26,6 +26,7 @@ public class MainBot : IChessBot
         public int transpositionTableSizeMB;
         public bool useOpeningBook;
         public int openingBookDepth;
+        public double bookWeightPow; // 0 = all book moves equally likely, 1 = weighted by times played
         public bool useTranspositionTable;
         public bool useNullMovePruning;
         public bool useExtensions;
@@ -37,7 +38,7 @@ public class MainBot : IChessBot
         public double maxBlunderScore;
 
         public DifficultyConfig(int timeLimit, int maxDepth, int maxExtensions, int maxAspirationReSearches,
-                               int ttSizeMB, bool useOpeningBook, int openingBookDepth,
+                               int ttSizeMB, bool useOpeningBook, int openingBookDepth, double bookWeightPow,
                                bool useTT, bool useNMP, bool useExt, bool useAW, bool useMO,
                                double evalStrength, double evalRandom, double firstOrderedChance, int maxBlunderScore)
         {
@@ -48,6 +49,7 @@ public class MainBot : IChessBot
             this.transpositionTableSizeMB = ttSizeMB;
             this.useOpeningBook = useOpeningBook;
             this.openingBookDepth = openingBookDepth;
+            this.bookWeightPow = bookWeightPow;
             this.useTranspositionTable = useTT;
             this.useNullMovePruning = useNMP;
             this.useExtensions = useExt;
@@ -64,25 +66,25 @@ public class MainBot : IChessBot
     {
         // Easy: Major handicaps
         new DifficultyConfig(timeLimit: 20, maxDepth: 3, maxExtensions: 0, maxAspirationReSearches: 0,
-                            ttSizeMB: 0, useOpeningBook: false, openingBookDepth: 0,
+                            ttSizeMB: 0, useOpeningBook: false, openingBookDepth: 0, bookWeightPow: 0.25,
                             useTT: false, useNMP: false, useExt: false, useAW: false, useMO: true,
                             evalStrength: 0.15, evalRandom: 0.4, firstOrderedChance: 0.4, maxBlunderScore: 700),
 
         // Medium: Basic engine
         new DifficultyConfig(timeLimit: 50, maxDepth: 4, maxExtensions: 2, maxAspirationReSearches: 1,
-                            ttSizeMB: 16, useOpeningBook: true, openingBookDepth: 3,
+                            ttSizeMB: 16, useOpeningBook: true, openingBookDepth: 3, bookWeightPow: 0.25,
                             useTT: true, useNMP: false, useExt: false, useAW: false, useMO: true,
                             evalStrength: 0.5, evalRandom: 0.25, firstOrderedChance: 0.3, maxBlunderScore: 300),
 
         // Hard: Good tactical engine
         new DifficultyConfig(timeLimit: 100, maxDepth: 10, maxExtensions: 4, maxAspirationReSearches: 2,
-                            ttSizeMB: 32, useOpeningBook: true, openingBookDepth: 10,
+                            ttSizeMB: 32, useOpeningBook: true, openingBookDepth: 10, bookWeightPow: 0.25,
                             useTT: true, useNMP: true, useExt: true, useAW: false, useMO: true,
                             evalStrength: 0.75, evalRandom: 0.15, firstOrderedChance: 0.1, maxBlunderScore: 150),
 
         // Expert: Full strength
         new DifficultyConfig(timeLimit: 200, maxDepth: 256, maxExtensions: 13, maxAspirationReSearches: 4,
-                            ttSizeMB: 64, useOpeningBook: true, openingBookDepth: 18,
+                            ttSizeMB: 64, useOpeningBook: true, openingBookDepth: 18, bookWeightPow: 0.8,
                             useTT: true, useNMP: true, useExt: true, useAW: true, useMO: true,
                             evalStrength: 1.0, evalRandom: 0, firstOrderedChance: 0.0, maxBlunderScore: 0)
     };
@@ -106,34 +108,34 @@ public class MainBot : IChessBot
     int softTimeLimit;
     bool useTimer;
     bool useMoveTime;
-    bool guiModeIsTimerConfiged = false;
     int uciModeTimeReducion = 25;
     bool searchCanceledAfterIteration;
     bool searchCanceledImmediately;
-    
+    volatile bool stopRequested; // Set from another thread (UCI "stop")
+
     int positionsEvaluated;
-    
+
     public Move Think(Board board, Timer timer)
     {
         // Initialize difficulty configuration
         currentConfig = difficultyConfigs[(int)CURRENT_DIFFICULTY];
-        hardTimeLimit = currentConfig.timeLimit;
 
-        if (!ChessChallenge.Application.Program.UCI_MODE && !guiModeIsTimerConfiged)
+        // GUI mode: think time comes from the difficulty (0 = use the match clock).
+        // UCI mode: UCIEngine already set movetime/timer mode from the "go" command, so don't override it.
+        if (!ChessChallenge.Application.Program.UCI_MODE)
         {
-            if (hardTimeLimit == 0)
+            if (currentConfig.timeLimit == 0)
             {
                 SetTimerMode();
             }
             else
             {
-                SetMoveTimeMode(hardTimeLimit);
+                SetMoveTimeMode(currentConfig.timeLimit);
             }
-            guiModeIsTimerConfiged = true;
         }
         // Book moves (if enabled for this difficulty)
         if (currentConfig.useOpeningBook && board.PlyCount <= currentConfig.openingBookDepth &&
-            openingBook.TryGetBookMove(board, out string moveString, 0.25))
+            openingBook.TryGetBookMove(board, out string moveString, currentConfig.bookWeightPow))
         {
             if(!ChessChallenge.Application.Program.UCI_MODE) Console.WriteLine($"Book move found: {moveString}");
             return new Move(moveString, board);
@@ -191,7 +193,8 @@ public class MainBot : IChessBot
 
             if (afterEval < beforeEval - currentConfig.maxBlunderScore)
             {
-                Console.WriteLine($"First ordered move loses too much eval, not doing it. Before eval: {beforeEval}, after eval: {afterEval}");
+                if (!ChessChallenge.Application.Program.UCI_MODE)
+                    Console.WriteLine($"First ordered move loses too much eval, not doing it. Before eval: {beforeEval}, after eval: {afterEval}");
             }
             else
             {
@@ -228,8 +231,13 @@ public class MainBot : IChessBot
             {
                 aspirationDelta = GetAdaptiveAspirationDelta(board, depth, bestEval, previousDepthScore);
                 originalAspirationDelta = aspirationDelta;
-                alpha = bestEval - aspirationDelta;
-                beta = bestEval + aspirationDelta;
+
+                // aspirationDelta == 0 means disabled (late/pawn endgames): keep the full window
+                if (aspirationDelta > 0)
+                {
+                    alpha = bestEval - aspirationDelta;
+                    beta = bestEval + aspirationDelta;
+                }
             }
             
             int eval = 0;
@@ -366,14 +374,21 @@ public class MainBot : IChessBot
     {
         useMoveTime = true;
         useTimer = false;
-        hardTimeLimit = moveTimeMs - (ChessChallenge.Application.Program.UCI_MODE ? uciModeTimeReducion : 0); // To make sure we don't go past the allowed time
+        // To make sure we don't go past the allowed time
+        hardTimeLimit = Math.Max(1, moveTimeMs - (ChessChallenge.Application.Program.UCI_MODE ? uciModeTimeReducion : 0));
     }
-    
+
     public void SetTimerMode()
     {
         useMoveTime = false;
         useTimer = true;
     }
+
+    // Thread-safe: ends the current search as soon as possible (Think still returns the best move found so far)
+    public void RequestStop() => stopRequested = true;
+
+    // Call before starting a search that may be stopped with RequestStop
+    public void ResetStop() => stopRequested = false;
     
     int Search(Board board, int depth, int alpha, int beta, bool isRoot, int numExtensions = 0, int ply = 0, bool nullMoveAllowed = true)
     {
@@ -384,8 +399,8 @@ public class MainBot : IChessBot
         // Check time limit periodically (not every node to avoid overhead)
         if (positionsEvaluated % 1000 == 0)
         {
-            // Hit hard limit
-            if (searchStopwatch.ElapsedMilliseconds > hardTimeLimit)
+            // Hit hard limit or told to stop
+            if (stopRequested || searchStopwatch.ElapsedMilliseconds > hardTimeLimit)
             {
                 searchCanceledImmediately = true;
                 return 0;
@@ -597,7 +612,7 @@ public class MainBot : IChessBot
             return 0;  // Or return current evaluation
     
         // Periodic time check (less frequent than main search since qsearch is faster)
-        if (positionsEvaluated % 1500 == 0 && searchStopwatch.ElapsedMilliseconds > hardTimeLimit)
+        if (positionsEvaluated % 1500 == 0 && (stopRequested || searchStopwatch.ElapsedMilliseconds > hardTimeLimit))
         {
             searchCanceledImmediately = true;
             return 0;

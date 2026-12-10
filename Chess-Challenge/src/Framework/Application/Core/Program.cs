@@ -16,7 +16,13 @@ namespace ChessChallenge.Application
         const bool hideRaylibLogs = true;
         static Camera2D cam;
 
+        // UCI mode is on if the exe was built with -p:UciBuild=true (see UCI_USAGE.md)
+        // or launched with a "--uci" argument. Otherwise the GUI starts.
+#if UCI_BUILD
+        public static bool UCI_MODE = true;
+#else
         public static bool UCI_MODE = false;
+#endif
 
         // Dependency injection services
         public static IServiceProvider? ServiceProvider { get; private set; }
@@ -24,6 +30,11 @@ namespace ChessChallenge.Application
 
         public static void Main(string[] args)
         {
+            if (Array.Exists(args, arg => arg == "--uci" || arg == "uci"))
+            {
+                UCI_MODE = true;
+            }
+
             if (UCI_MODE)
             {
                 RunUCIMode();

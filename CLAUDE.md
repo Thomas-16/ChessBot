@@ -20,7 +20,10 @@ dotnet build
 dotnet run
 
 # Run in UCI mode (for chess engines)
-# Set UCI_MODE = true in Program.cs first
+dotnet run -- --uci
+
+# Publish a UCI exe (starts in UCI mode with no args) - see UCI_USAGE.md
+dotnet publish -c Release -r win-x64 --self-contained false -p:UciBuild=true -o "../builds/<Feature Name>"
 ```
 
 ### Backend (Chess-Backend)

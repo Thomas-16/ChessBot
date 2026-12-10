@@ -82,8 +82,6 @@ public static class Evaluation
 
         // For very low evaluation strength (Easy level), return mostly material only
         bool useBasicEvaluationOnly = evaluationStrength <= 0.25;
-        double randomMultiplierUpper = 1 + evaluationRandomness;
-        double randomMultiplierLower = 1 - evaluationRandomness;
         double randomnessMultiplier;
         
         // Get all piece bitboards once for efficiency
@@ -137,7 +135,7 @@ public static class Evaluation
         
         int whiteKingValue = GetPieceSquareValue(PieceType.King, GetSquareIndexSided(whiteKingSquare, true), openingWeight, endGameWeight);
         int blackKingValue = GetPieceSquareValue(PieceType.King, GetSquareIndexSided(blackKingSquare, false), openingWeight, endGameWeight);
-        randomnessMultiplier = new Random().NextDouble() * (randomMultiplierUpper - (randomMultiplierLower)) + (randomMultiplierLower);
+        randomnessMultiplier = RandomMultiplier(evaluationRandomness);
         evaluation += (int)((whiteKingValue - blackKingValue) * evaluationStrength * randomnessMultiplier);
 
         ulong whitePiecesWithoutKing = board.WhitePiecesBitboard & ~board.GetPieceBitboard(PieceType.King, true);
@@ -146,7 +144,7 @@ public static class Evaluation
         // Mop-up eval for endgame (scaled by evaluation strength)
         int whiteMopUpEval = EvaluateMopUp(whiteMaterialEval, blackMaterialEval, whiteKingSquare, blackKingSquare, endGameWeight);
         int blackMopUpEval = EvaluateMopUp(blackMaterialEval, whiteMaterialEval, blackKingSquare, whiteKingSquare, endGameWeight);
-        randomnessMultiplier = new Random().NextDouble() * (randomMultiplierUpper - (randomMultiplierLower)) + (randomMultiplierLower);
+        randomnessMultiplier = RandomMultiplier(evaluationRandomness);
         evaluation += (int)((whiteMopUpEval - blackMopUpEval) * evaluationStrength * randomnessMultiplier);
 
         // Center control (scaled by evaluation strength)
@@ -156,13 +154,13 @@ public static class Evaluation
                                  + BitboardHelper.GetNumberOfSetBits(blackPawns & centerSquares) * pawnCenterControlScore;
 
         // Apply with opening weight and evaluation strength
-        randomnessMultiplier = new Random().NextDouble() * (randomMultiplierUpper - (randomMultiplierLower)) + (randomMultiplierLower);
+        randomnessMultiplier = RandomMultiplier(evaluationRandomness);
         evaluation += (int)((whiteCenterControl - blackCenterControl) * openingWeight * evaluationStrength * randomnessMultiplier);
 
         // Passed pawns and isolated pawns (scaled by evaluation strength)
         int whitePawnScore = EvaluatePassedAndIsolatedPawns(whitePawns, blackPawns, true);
         int blackPawnScore = EvaluatePassedAndIsolatedPawns(blackPawns, whitePawns, false);
-        randomnessMultiplier = new Random().NextDouble() * (randomMultiplierUpper - (randomMultiplierLower)) + (randomMultiplierLower);
+        randomnessMultiplier = RandomMultiplier(evaluationRandomness);
         evaluation += (int)((whitePawnScore - blackPawnScore) * evaluationStrength * randomnessMultiplier);
         
         // King safety (scaled by evaluation strength)
@@ -173,7 +171,7 @@ public static class Evaluation
         int whiteKingSafetyEval = EvaluateKingSafety(true, whiteKingSquare.Index, whitePawns, blackPawns, blackPieceSquareTableEval, blackNumRooks, blackNumQueens, openingWeight);
         int blackKingSafetyEval = EvaluateKingSafety(false, blackKingSquare.Index, blackPawns, whitePawns, whitePieceSquareTableEval, whiteNumRooks, whiteNumQueens, openingWeight);
         
-        randomnessMultiplier = new Random().NextDouble() * (randomMultiplierUpper - (randomMultiplierLower)) + (randomMultiplierLower);
+        randomnessMultiplier = RandomMultiplier(evaluationRandomness);
         evaluation += (int)((whiteKingSafetyEval - blackKingSafetyEval) * evaluationStrength * randomnessMultiplier);
 
         // Mobility (scaled by evaluation strength)
@@ -190,11 +188,19 @@ public static class Evaluation
         blackMobilityScore += EvaluatePieceMobility(board, PieceType.Rook, false, openingWeight, endGameWeight);
         blackMobilityScore += EvaluatePieceMobility(board, PieceType.Queen, false, openingWeight, endGameWeight);
 
-        randomnessMultiplier = new Random().NextDouble() * (randomMultiplierUpper - (randomMultiplierLower)) + (randomMultiplierLower);
+        randomnessMultiplier = RandomMultiplier(evaluationRandomness);
         evaluation += (int)((whiteMobilityScore - blackMobilityScore) * evaluationStrength * randomnessMultiplier);
         
         
         return board.IsWhiteToMove ? evaluation : -evaluation;
+    }
+
+    // Uniform in [1 - randomness, 1 + randomness]; exactly 1.0 (and no RNG call) when randomness is 0
+    private static double RandomMultiplier(double randomness)
+    {
+        if (randomness == 0)
+            return 1.0;
+        return 1 - randomness + Random.Shared.NextDouble() * 2 * randomness;
     }
 
     private static int EvaluateMaterial(ulong pieces, PieceType pieceType, float openingWeight, float endGameWeight)

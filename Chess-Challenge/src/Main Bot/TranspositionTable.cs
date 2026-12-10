@@ -60,11 +60,16 @@ public class TranspositionTable
     {
         value = 0;
         bestMove = Move.NullMove;
-        
-        if (TryGetEntry(zobristKey, out TTEntry entry) && entry.depth >= depth)
+
+        if (!TryGetEntry(zobristKey, out TTEntry entry))
+            return false;
+
+        // The stored move is useful for move ordering even when the entry is too shallow to
+        // return its score (e.g. the previous iterative-deepening iteration's best move)
+        bestMove = entry.bestMove;
+
+        if (entry.depth >= depth)
         {
-            bestMove = entry.bestMove;
-            
             switch (entry.nodeType)
             {
                 case NodeType.Exact:

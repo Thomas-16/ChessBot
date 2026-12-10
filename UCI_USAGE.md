@@ -13,25 +13,24 @@ dotnet run
 cd Chess-Challenge
 dotnet run -- --uci
 ```
-or
-```bash
-cd Chess-Challenge
-dotnet run -- uci
-```
 
-### Publishing Single Executable
+### Publishing a UCI Executable
+Publish into its own folder under `builds/` (gitignored), named after the change being tested:
 ```bash
 cd Chess-Challenge
-dotnet publish -c Release -r win-x64 --self-contained false
-dotnet publish -c Release -r linux-x64 --self-contained false
-dotnet publish -c Release -r osx-x64 --self-contained false
+dotnet publish -c Release -r win-x64 --self-contained false -p:UciBuild=true -o "../builds/<Feature Name>"
 ```
+- `-p:UciBuild=true` makes the exe start in UCI mode with no arguments, so it can be dropped into any GUI or match runner.
+  Without it, the exe opens the GUI unless launched with `--uci`.
+- The folder gets `Chess-Challenge.exe`, `raylib.dll`, `resources/` and a `src/` snapshot of the engine code.
+  `appsettings.json` is copied too but isn't used in UCI mode; delete it from the build folder.
+- `--self-contained false` needs the .NET 6 runtime installed. Use `--self-contained true` for an exe that runs on machines without it (much larger).
 
 ## UCI Engine Usage
 
 ### Command Line Testing
-You can test the UCI engine manually:
 ```bash
+cd Chess-Challenge
 dotnet run -- --uci
 ```
 
@@ -44,43 +43,35 @@ go movetime 2000
 quit
 ```
 
-### Integration with Chess GUIs
-
-#### Arena Chess GUI
-1. Build the project in Release mode
-2. In Arena: Engines → Install New Engine
-3. Browse to the executable (Chess-Challenge.exe)
-4. Command line parameters: `--uci`
-
-#### Other UCI-compatible GUIs
-- ChessBase
-- Fritz
-- Stockfish GUI
-- PyChess
-- Lucas Chess
+### Integration with Chess GUIs and Match Runners
+- **UciBuild exe** (`builds/...`): point the GUI at `Chess-Challenge.exe`, no arguments needed.
+- **Regular exe**: add the command line parameter `--uci` (Arena: Engines → Install New Engine → Command line parameters; cutechess-cli: `arg=--uci`; fastchess: `args=--uci`).
 
 ## Implementation Details
 
-### Mode Detection
-- **GUI Mode**: Default when no arguments provided
-- **UCI Mode**: Triggered by `--uci` or `uci` command line argument
+### Mode Detection (`Program.cs`)
+- **UCI Mode**: exe built with `-p:UciBuild=true`, or launched with a `--uci` / `uci` argument
+- **GUI Mode**: otherwise
+
+### Strength
+UCI mode always plays at `Expert` (full strength). Lower difficulties are GUI-only.
 
 ### Time Management
-- Uses 1/30th of remaining time (max 5 seconds, min 100ms)
-- Respects UCI `movetime` command for fixed time per move
-- Handles `wtime`/`btime` for time control games
+- `go wtime/btime [winc/binc]`: uses 1/40th of remaining time (max 5 s) plus 80% of the increment, with a small overrun allowance to finish an iteration
+- `go movetime N`: thinks for N ms (minus a 25 ms safety margin)
+- `go infinite`: searches until `stop`
+- `stop`: ends the search immediately and reports the best move from the last completed depth
+- `go depth N` is not implemented (ignored)
 
 ### Features Supported
-- Full UCI protocol implementation
 - Position setup via FEN or moves
-- Time controls (wtime, btime, movetime)
-- Search interruption with `stop` command
-- Opening book integration
-- Transposition tables
-- Advanced evaluation
+- Time controls (wtime, btime, winc, binc, movetime, infinite) and `stop`
+- `info depth ... score ... nodes ... nps ... pv` after each completed depth
+- Opening book (first 18 plies), transposition table
+- No UCI options (`setoption` is ignored)
 
 ### Development Workflow
 1. Develop and test in GUI mode: `dotnet run`
 2. Test UCI mode: `dotnet run -- --uci`
-3. All bot logic remains in `src/My Bot/` folder
-4. Changes to MainBot.cs automatically work in both modes
+3. All bot logic is in `src/Main Bot/`
+4. Changes to MainBot.cs work in both modes

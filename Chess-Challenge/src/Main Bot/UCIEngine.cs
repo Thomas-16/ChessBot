@@ -9,14 +9,14 @@ public class UCIEngine
 {
     private MainBot bot;
     private Board board;
-    private Thread searchThread;
-    private bool isSearching;
-    private volatile bool shouldStop;
-    private CancellationTokenSource cancellationTokenSource;
-    private Move bestMove;
-    
+    private Thread? searchThread;
+    // Signalled by "stop"; an infinite search waits on it before reporting its move
+    private ManualResetEventSlim stopSignal = new(false);
+
     public UCIEngine()
     {
+        // UCI always plays at full strength
+        MainBot.CURRENT_DIFFICULTY = DifficultyLevel.Expert;
         bot = new MainBot();
         board = Board.CreateBoardFromFEN("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
     }
@@ -88,6 +88,7 @@ public class UCIEngine
     
     private void HandleNewGame()
     {
+        HandleStop();
         board = Board.CreateBoardFromFEN("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
         bot = new MainBot();
     }
@@ -155,169 +156,137 @@ public class UCIEngine
     
     private void HandleGo(string[] parts)
     {
-        if (isSearching)
-        {
-            HandleStop();
-        }
-        
+        // A new "go" while still searching: finish the old search first
+        HandleStop();
+
         // Parse time controls
         int? moveTime = null;
         int? whiteTime = null;
         int? blackTime = null;
         int? whiteIncrement = null;
         int? blackIncrement = null;
-        
-        for (int i = 1; i < parts.Length - 1; i++)
+        bool infinite = false;
+
+        for (int i = 1; i < parts.Length; i++)
         {
             switch (parts[i].ToLower())
             {
                 case "wtime":
-                    if (int.TryParse(parts[i + 1], out int wtime))
-                    {
-                        whiteTime = wtime;
-                    }
+                    whiteTime = ReadInt(parts, i + 1) ?? whiteTime;
                     break;
-                    
+
                 case "btime":
-                    if (int.TryParse(parts[i + 1], out int btime))
-                    {
-                        blackTime = btime;
-                    }
+                    blackTime = ReadInt(parts, i + 1) ?? blackTime;
                     break;
-                    
+
                 case "winc":
-                    if (int.TryParse(parts[i + 1], out int winc))
-                    {
-                        whiteIncrement = winc;
-                    }
+                    whiteIncrement = ReadInt(parts, i + 1) ?? whiteIncrement;
                     break;
-                    
+
                 case "binc":
-                    if (int.TryParse(parts[i + 1], out int binc))
-                    {
-                        blackIncrement = binc;
-                    }
+                    blackIncrement = ReadInt(parts, i + 1) ?? blackIncrement;
                     break;
-                    
+
                 case "movetime":
-                    if (int.TryParse(parts[i + 1], out int movetime))
-                    {
-                        moveTime = movetime;
-                    }
+                    moveTime = ReadInt(parts, i + 1) ?? moveTime;
                     break;
-                    
+
+                case "infinite":
+                    infinite = true;
+                    break;
+
                 case "depth":
                     // Depth limit not implemented in MainBot
                     break;
             }
         }
-        
-        StartSearch(moveTime, whiteTime, blackTime, whiteIncrement, blackIncrement);
+
+        StartSearch(moveTime, whiteTime, blackTime, whiteIncrement, blackIncrement, infinite);
     }
-    
-    private void StartSearch(int? moveTime, int? whiteTime, int? blackTime, int? whiteIncrement, int? blackIncrement)
+
+    private static int? ReadInt(string[] parts, int index)
     {
-        isSearching = true;
-        shouldStop = false;
-        bestMove = Move.NullMove;
-        
-        // Create cancellation token for this search
-        cancellationTokenSource = new CancellationTokenSource();
-        
+        return index < parts.Length && int.TryParse(parts[index], out int value) ? value : null;
+    }
+
+    private void StartSearch(int? moveTime, int? whiteTime, int? blackTime, int? whiteIncrement, int? blackIncrement, bool infinite)
+    {
+        // Capture the position and bot so later "position"/"ucinewgame" commands can't change them mid-search
+        Board searchBoard = board;
+        MainBot searchBot = bot;
+
+        stopSignal.Reset();
+        searchBot.ResetStop();
+
         searchThread = new Thread(() =>
         {
+            Move result = Move.NullMove;
             try
             {
                 ChessChallenge.API.Timer timer;
-                
-                if (moveTime.HasValue)
+
+                if (infinite)
+                {
+                    // Search until "stop"
+                    timer = new ChessChallenge.API.Timer(int.MaxValue);
+                    searchBot.SetMoveTimeMode(int.MaxValue);
+                }
+                else if (moveTime.HasValue)
                 {
                     // Use exact movetime when provided
                     timer = new ChessChallenge.API.Timer(moveTime.Value);
-                    bot.SetMoveTimeMode(moveTime.Value);
+                    searchBot.SetMoveTimeMode(moveTime.Value);
                 }
                 else
                 {
                     // Use wtime/btime with MainBot's time calculation
-                    bool isWhite = board.IsWhiteToMove;
+                    bool isWhite = searchBoard.IsWhiteToMove;
                     int myTime = isWhite ? (whiteTime ?? 5000) : (blackTime ?? 5000);
                     int opponentTime = isWhite ? (blackTime ?? 5000) : (whiteTime ?? 5000);
                     int myIncrement = isWhite ? (whiteIncrement ?? 0) : (blackIncrement ?? 0);
-                    
+
                     timer = new ChessChallenge.API.Timer(myTime, opponentTime, myTime, myIncrement);
-                    bot.SetTimerMode();
+                    searchBot.SetTimerMode();
                 }
-                
-                bestMove = bot.Think(board, timer);
-                
-                if (!shouldStop && !cancellationTokenSource.Token.IsCancellationRequested)
+
+                result = searchBot.Think(searchBoard, timer);
+
+                // UCI: in infinite mode the move must not be reported until the GUI sends "stop"
+                // (the search can end early, e.g. after finding a mate)
+                if (infinite)
                 {
-                    Console.WriteLine($"bestmove {bestMove}");
+                    stopSignal.Wait();
                 }
             }
             catch (Exception)
             {
-                // If search fails, try to find any legal move
-                Move[] legalMoves = board.GetLegalMoves();
-                if (legalMoves.Length > 0)
-                {
-                    bestMove = legalMoves[0];
-                    if (!shouldStop && !cancellationTokenSource.Token.IsCancellationRequested)
-                    {
-                        Console.WriteLine($"bestmove {bestMove}");
-                    }
-                }
-                else
-                {
-                    Console.WriteLine("bestmove 0000");
-                }
+                // Fall through to the legal-move fallback below
             }
-            finally
+
+            if (result.IsNull)
             {
-                isSearching = false;
-                cancellationTokenSource?.Dispose();
-            }
-        });
-        
-        searchThread.Start();
-    }
-    
-    private void HandleStop()
-    {
-        if (isSearching)
-        {
-            shouldStop = true;
-            
-            // Cancel the search using the cancellation token
-            if (cancellationTokenSource != null)
-            {
-                cancellationTokenSource.Cancel();
-            }
-            
-            if (searchThread != null && searchThread.IsAlive)
-            {
-                searchThread.Join(1000); // Wait up to 1 second for graceful shutdown
-            }
-            
-            if (bestMove != Move.NullMove)
-            {
-                Console.WriteLine($"bestmove {bestMove}");
+                // If search failed, play any legal move
+                Move[] legalMoves = searchBoard.GetLegalMoves();
+                Console.WriteLine(legalMoves.Length > 0 ? $"bestmove {legalMoves[0]}" : "bestmove 0000");
             }
             else
             {
-                Move[] legalMoves = board.GetLegalMoves();
-                if (legalMoves.Length > 0)
-                {
-                    Console.WriteLine($"bestmove {legalMoves[0]}");
-                }
-                else
-                {
-                    Console.WriteLine("bestmove 0000");
-                }
+                Console.WriteLine($"bestmove {result}");
             }
-            
-            isSearching = false;
-        }
+        });
+
+        searchThread.Start();
+    }
+
+    // Ends the current search (if any) and waits for the search thread to report its bestmove
+    private void HandleStop()
+    {
+        if (searchThread == null || !searchThread.IsAlive)
+            return;
+
+        bot.RequestStop();
+        stopSignal.Set();
+        searchThread.Join();
     }
     
     private void HandleQuit()
