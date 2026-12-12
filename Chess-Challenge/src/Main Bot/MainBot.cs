@@ -886,7 +886,7 @@ public class MainBot : IChessBot
         if (!ChessChallenge.Application.Program.UCI_MODE) return;
         
         // Calculate nodes per second
-        long nps = timeMs > 0 ? (nodes * 1000) / timeMs : 0;
+        long nps = timeMs > 0 ? ((long)nodes * 1000) / timeMs : 0; // long: nodes * 1000 overflows int past ~2.1M nodes
         
         // Convert score to centipawns for UCI
         int centipawnScore = score;
