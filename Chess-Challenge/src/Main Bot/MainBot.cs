@@ -36,11 +36,13 @@ public class MainBot : IChessBot
         public double evaluationRandomness;
         public double firstOrderedMoveChance;
         public double maxBlunderScore;
+        public bool useNNUE; // NNUE eval instead of the hand-crafted one (the eval strength/randomness knobs don't apply to it)
 
         public DifficultyConfig(int timeLimit, int maxDepth, int maxExtensions, int maxAspirationReSearches,
                                int ttSizeMB, bool useOpeningBook, int openingBookDepth, double bookWeightPow,
                                bool useTT, bool useNMP, bool useExt, bool useAW, bool useMO,
-                               double evalStrength, double evalRandom, double firstOrderedChance, int maxBlunderScore)
+                               double evalStrength, double evalRandom, double firstOrderedChance, int maxBlunderScore,
+                               bool useNNUE = false)
         {
             this.timeLimit = timeLimit;
             this.maxDepth = maxDepth;
@@ -59,6 +61,7 @@ public class MainBot : IChessBot
             this.evaluationRandomness = evalRandom;
             this.firstOrderedMoveChance = firstOrderedChance;
             this.maxBlunderScore = maxBlunderScore;
+            this.useNNUE = useNNUE;
         }
     }
 
@@ -86,8 +89,12 @@ public class MainBot : IChessBot
         new DifficultyConfig(timeLimit: 200, maxDepth: 256, maxExtensions: 13, maxAspirationReSearches: 4,
                             ttSizeMB: 64, useOpeningBook: true, openingBookDepth: 18, bookWeightPow: 0.8,
                             useTT: true, useNMP: true, useExt: true, useAW: true, useMO: true,
-                            evalStrength: 1.0, evalRandom: 0, firstOrderedChance: 0.0, maxBlunderScore: 0)
+                            evalStrength: 1.0, evalRandom: 0, firstOrderedChance: 0.0, maxBlunderScore: 0,
+                            useNNUE: true)
     };
+
+    // UCI option UseNNUE: lets one exe play with either eval (Expert only; the other levels always use the hand-crafted eval)
+    public static bool UseNNUE { get; set; } = true;
 
     DifficultyConfig currentConfig;
     Random random = new Random();
@@ -97,6 +104,9 @@ public class MainBot : IChessBot
 
     TranspositionTable? transpositionTable;
     MoveOrdering? moveOrdering;
+
+    NNUEAccumulators? nnue;
+    bool nnueActive; // this search evaluates with NNUE: every make/undo must go through MakeSearchMove/UndoSearchMove
 
     OpeningBook openingBook = new(LoadBookData());
 
@@ -172,8 +182,17 @@ public class MainBot : IChessBot
             moveOrdering = null;
         }
 
+        // NNUE: build the accumulators for the root position (falls back to the hand-crafted eval if no network loaded)
+        NNUENetwork? network = currentConfig.useNNUE && UseNNUE ? NNUE.Network : null;
+        nnueActive = network != null;
+        if (network != null)
+        {
+            nnue ??= new NNUEAccumulators();
+            nnue.Refresh(board, network);
+        }
+
         SetupTimeLimits(timer);
-        
+
         searchStopwatch = Stopwatch.StartNew();
         
         // First ordered move injection for Easy level
@@ -187,9 +206,9 @@ public class MainBot : IChessBot
             
             int beforeEval = Search(board, 2, -9999999, 9999999, true);
             
-            board.MakeMove(firstOrderedMove);
+            MakeSearchMove(board, firstOrderedMove);
             int afterEval = Search(board, 2, -9999999, 9999999, true);
-            board.UndoMove(firstOrderedMove);
+            UndoSearchMove(board, firstOrderedMove);
 
             if (afterEval < beforeEval - currentConfig.maxBlunderScore)
             {
@@ -356,7 +375,7 @@ public class MainBot : IChessBot
         if(!ChessChallenge.Application.Program.UCI_MODE)
         {
             Console.WriteLine($"Depth searched: {depthSearched}, Final move: {bestMove.ToString()}, Time took: {searchStopwatch.ElapsedMilliseconds}ms, " +
-                        $"Positions evaluated: {positionsEvaluated}, Score: {bestEval}");
+                        $"Positions evaluated: {positionsEvaluated}, Score: {bestEval}, Eval: {(nnueActive ? "NNUE" : "hand-crafted")}");
             if (totalAspirationReSearches > 0)
                 Console.WriteLine($"Aspiration window re-searches: {totalAspirationReSearches}");
         }
@@ -389,6 +408,21 @@ public class MainBot : IChessBot
 
     // Call before starting a search that may be stopped with RequestStop
     public void ResetStop() => stopRequested = false;
+
+    // All moves made during a search go through these two, so the NNUE accumulators follow the board
+    void MakeSearchMove(Board board, Move move)
+    {
+        if (nnueActive)
+            nnue!.MakeMove(move, board.IsWhiteToMove);
+        board.MakeMove(move);
+    }
+
+    void UndoSearchMove(Board board, Move move)
+    {
+        board.UndoMove(move);
+        if (nnueActive)
+            nnue!.UndoMove();
+    }
     
     int Search(Board board, int depth, int alpha, int beta, bool isRoot, int numExtensions = 0, int ply = 0, bool nullMoveAllowed = true)
     {
@@ -494,8 +528,8 @@ public class MainBot : IChessBot
                 break;
             
             Move move = movesSpan[i];
-                
-            board.MakeMove(move);
+
+            MakeSearchMove(board, move);
             
             // Extend the depth of the search in certain interesting cases (if enabled)
             int extension = 0;
@@ -547,8 +581,8 @@ public class MainBot : IChessBot
                 searchedPvMove = true;
             }
             
-            board.UndoMove(move);
-            
+            UndoSearchMove(board, move);
+
             if (searchCanceledImmediately)
                 break;
             
@@ -630,7 +664,9 @@ public class MainBot : IChessBot
         }
         
         positionsEvaluated++;
-        int evaluation = Evaluation.Evaluate(board, currentConfig.evaluationStrength, currentConfig.evaluationRandomness);
+        int evaluation = nnueActive
+            ? nnue!.Evaluate(board.IsWhiteToMove)
+            : Evaluation.Evaluate(board, currentConfig.evaluationStrength, currentConfig.evaluationRandomness);
         
         if (evaluation >= beta)
             return beta;
@@ -688,9 +724,9 @@ public class MainBot : IChessBot
                 }
             }
             
-            board.MakeMove(capture);
+            MakeSearchMove(board, capture);
             int value = -QuiescenceSearch(board, -beta, -alpha);
-            board.UndoMove(capture);
+            UndoSearchMove(board, capture);
             
             // Check cancellation after recursive call
             if (searchCanceledImmediately)

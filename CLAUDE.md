@@ -52,6 +52,7 @@ docker run -p 5000:5000 chess-backend
 1. **Chess Engine** (`src/Main Bot/`)
    - `MainBot.cs`: Core chess AI with minimax + alpha-beta pruning
    - `Evaluation.cs`: Position evaluation (material, piece-square tables)
+   - `NNUE.cs`: NNUE eval used at Expert (network in `resources/nnue.bin`, trained with `tools/NNUE-trainer`); accumulators follow the board through `MainBot.MakeSearchMove`/`UndoSearchMove`
    - `TranspositionTable.cs`: Move caching for performance
    - `OpeningBook.cs`: Opening move database
    - `UCIEngine.cs`: UCI protocol implementation

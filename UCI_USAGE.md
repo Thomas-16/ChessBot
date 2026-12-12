@@ -56,6 +56,15 @@ quit
 ### Strength
 UCI mode always plays at `Expert` (full strength). Lower difficulties are GUI-only.
 
+### Evaluation (NNUE)
+`Expert` evaluates with an NNUE network: `resources/nnue.bin`, embedded in the exe, trained with `tools/NNUE-trainer`.
+Easy/Medium/Hard (GUI only) keep the hand-crafted eval in `Evaluation.cs`.
+If the network can't be loaded, the engine falls back to the hand-crafted eval and says so after `isready`
+(`info string NNUE: ...`).
+
+To use a newly trained net, copy its `quantised.bin` over `resources/nnue.bin` and rebuild,
+or try it without rebuilding through the `EvalFile` option.
+
 ### Time Management
 - `go wtime/btime [winc/binc]`: uses 1/40th of remaining time (max 5 s) plus 80% of the increment, with a small overrun allowance to finish an iteration
 - `go movetime N`: thinks for N ms (minus a 25 ms safety margin)
@@ -68,7 +77,16 @@ UCI mode always plays at `Expert` (full strength). Lower difficulties are GUI-on
 - Time controls (wtime, btime, winc, binc, movetime, infinite) and `stop`
 - `info depth ... score ... nodes ... nps ... pv` after each completed depth
 - Opening book (first 18 plies), transposition table
-- No UCI options (`setoption` is ignored)
+- `eval` (debug command, not UCI): prints the hand-crafted and NNUE evals of the current position (side to move's view)
+  and checks the NNUE incremental updates against a full rebuild for every position up to 3 plies ahead
+
+### UCI Options
+| Option | Type | Default | Effect |
+|---|---|---|---|
+| `UseNNUE` | check | `true` | `false` switches to the hand-crafted eval, so one exe can play either eval |
+| `EvalFile` | string | `<embedded>` | Path to a bullet `quantised.bin` of the same shape, (768 -> 256)x2 -> 1 SCReLU. `<embedded>` goes back to the built-in net |
+
+For example, in cutechess-cli: `-engine cmd=Chess-Challenge.exe option.UseNNUE=false name=HCE`.
 
 ### Development Workflow
 1. Develop and test in GUI mode: `dotnet run`

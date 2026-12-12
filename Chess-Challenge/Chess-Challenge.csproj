@@ -44,6 +44,9 @@
     <Compile Update="src\Main Bot\Evaluation.cs">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </Compile>
+    <Compile Update="src\Main Bot\NNUE.cs">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </Compile>
     <Compile Update="src\Main Bot\MoveOrdering.cs">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </Compile>
@@ -66,6 +69,8 @@
 
   <ItemGroup>
     <EmbeddedResource Include="resources\Book.txt" />
+    <!-- NNUE network (a bullet quantised.bin), loaded by src/Main Bot/NNUE.cs -->
+    <EmbeddedResource Include="resources\nnue.bin" />
     <None Update="resources\Book.txt">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

@@ -12,6 +12,8 @@ public class UCIEngine
     private Thread? searchThread;
     // Signalled by "stop"; an infinite search waits on it before reporting its move
     private ManualResetEventSlim stopSignal = new(false);
+    // Last NNUE status reported to the GUI (reported again after "isready" when it changes)
+    private string? reportedNNUEStatus;
 
     public UCIEngine()
     {
@@ -19,6 +21,7 @@ public class UCIEngine
         MainBot.CURRENT_DIFFICULTY = DifficultyLevel.Expert;
         bot = new MainBot();
         board = Board.CreateBoardFromFEN("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+        _ = NNUE.Network; // load the network now rather than during the first search
     }
     
     public void Run()
@@ -46,6 +49,7 @@ public class UCIEngine
                 break;
                 
             case "isready":
+                ReportNNUEStatus();
                 Console.WriteLine("readyok");
                 break;
                 
@@ -70,9 +74,14 @@ public class UCIEngine
                 return;
                 
             case "setoption":
-                // Handle UCI options if needed
+                HandleSetOption(parts);
                 break;
-                
+
+            case "eval":
+                // Debug command (not part of UCI): evaluations of the current position
+                HandleEval();
+                break;
+
             default:
                 // Unknown command, ignore
                 break;
@@ -83,7 +92,76 @@ public class UCIEngine
     {
         Console.WriteLine("id name ChessBot");
         Console.WriteLine("id author Thomas Fang");
+        Console.WriteLine("option name UseNNUE type check default true");
+        Console.WriteLine($"option name EvalFile type string default {EmbeddedNetworkValue}");
         Console.WriteLine("uciok");
+    }
+
+    // EvalFile value that means the network built into the exe
+    private const string EmbeddedNetworkValue = "<embedded>";
+
+    // setoption name <name> value <value>  (names are case-insensitive; values may contain spaces, e.g. file paths)
+    private void HandleSetOption(string[] parts)
+    {
+        int nameIndex = Array.FindIndex(parts, p => p.Equals("name", StringComparison.OrdinalIgnoreCase));
+        int valueIndex = Array.FindIndex(parts, p => p.Equals("value", StringComparison.OrdinalIgnoreCase));
+        if (nameIndex == -1)
+            return;
+
+        int nameEnd = valueIndex > nameIndex ? valueIndex : parts.Length;
+        string name = string.Join(" ", parts, nameIndex + 1, nameEnd - nameIndex - 1);
+        string value = valueIndex > nameIndex ? string.Join(" ", parts, valueIndex + 1, parts.Length - valueIndex - 1) : "";
+
+        if (name.Equals("UseNNUE", StringComparison.OrdinalIgnoreCase))
+        {
+            MainBot.UseNNUE = !value.Equals("false", StringComparison.OrdinalIgnoreCase);
+            Console.WriteLine($"info string UseNNUE {(MainBot.UseNNUE ? "on" : "off, using the hand-crafted eval")}");
+        }
+        else if (name.Equals("EvalFile", StringComparison.OrdinalIgnoreCase))
+        {
+            HandleStop();
+            if (value.Length == 0 || value == EmbeddedNetworkValue)
+                NNUE.LoadEmbedded();
+            else
+                NNUE.LoadFile(value.Trim('"'));
+            ReportNNUEStatus(force: true);
+        }
+    }
+
+    private void ReportNNUEStatus(bool force = false)
+    {
+        string status = NNUE.Status;
+        if (!force && status == reportedNNUEStatus)
+            return;
+
+        Console.WriteLine($"info string NNUE: {status}");
+        reportedNNUEStatus = status;
+    }
+
+    // Prints both evaluations of the current position and checks the NNUE incremental updates around it
+    private void HandleEval()
+    {
+        HandleStop(); // the search uses the same board
+
+        string side = board.IsWhiteToMove ? "white" : "black";
+        Console.WriteLine($"Hand-crafted eval: {Evaluation.Evaluate(board)} cp ({side} to move's view)");
+
+        NNUENetwork? network = NNUE.Network;
+        if (network == null)
+        {
+            Console.WriteLine($"NNUE: {NNUE.Status}");
+            return;
+        }
+
+        NNUEAccumulators accumulators = new();
+        accumulators.Refresh(board, network);
+        Console.WriteLine($"NNUE eval: {accumulators.Evaluate(board.IsWhiteToMove)} cp ({side} to move's view), {network.Name}" +
+                          (MainBot.UseNNUE ? "" : " (UseNNUE is off, so searches don't use it)"));
+
+        const int checkDepth = 3;
+        var (positions, mismatches) = NNUEAccumulators.VerifyIncrementalUpdates(board, network, checkDepth);
+        Console.WriteLine($"NNUE incremental update check, {checkDepth} plies: {positions:N0} positions, " +
+                          (mismatches == 0 ? "all match" : $"{mismatches:N0} MISMATCHES"));
     }
     
     private void HandleNewGame()
