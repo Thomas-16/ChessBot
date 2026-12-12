@@ -96,6 +96,16 @@ public class MainBot : IChessBot
     // UCI option UseNNUE: lets one exe play with either eval (Expert only; the other levels always use the hand-crafted eval)
     public static bool UseNNUE { get; set; } = true;
 
+    // Search parameters for NNUE searches (the hand-crafted eval keeps its own values).
+    // Tested 2026-12-12 with fastchess at 4+0.04: together +64 Elo over NNUE v1, and in 300-game tests
+    // none of RFP margin 60 or 100, null move without the eval condition, or the hand-crafted aspiration windows did better.
+    // The qsearch margins come from measuring how much the net's eval moves after captures.
+    const int NnueRfpMaxDepth = 6;          // reverse futility pruning: deepest node it applies to
+    const int NnueRfpMargin = 80;           // ... prune when static eval - margin * depth >= beta
+    const int NnueQsFutilityMargin = 100;   // qsearch: skip a capture if eval + captured value + margin < alpha
+    const int NnueQsDeltaMargin = 1100;     // qsearch: give up if eval + margin < alpha
+    const int NnueAspirationPercent = 50;   // aspiration windows at this % of the hand-crafted eval's sizes
+
     DifficultyConfig currentConfig;
     Random random = new Random();
 
@@ -250,6 +260,10 @@ public class MainBot : IChessBot
             {
                 aspirationDelta = GetAdaptiveAspirationDelta(board, depth, bestEval, previousDepthScore);
                 originalAspirationDelta = aspirationDelta;
+
+                // NNUE scores move less between iterations than the hand-crafted eval's, so its windows are narrower
+                if (nnueActive)
+                    aspirationDelta = aspirationDelta * NnueAspirationPercent / 100;
 
                 // aspirationDelta == 0 means disabled (late/pawn endgames): keep the full window
                 if (aspirationDelta > 0)
@@ -481,10 +495,30 @@ public class MainBot : IChessBot
         {
             return QuiescenceSearch(board, alpha, beta);
         }
-        
+
+        bool inCheck = board.IsInCheck();
+
+        // NNUE searches have a cheap static eval at every node (the hand-crafted eval is too slow for this)
+        int staticEval = 0;
+        if (nnueActive && !isRoot && !inCheck)
+        {
+            staticEval = nnue!.Evaluate(board.IsWhiteToMove);
+
+            // Reverse futility pruning: at shallow depth, if we're so far above beta that the remaining
+            // plies are very unlikely to bring the score back down, fail high without searching.
+            // Not in PV nodes (open window), and not near mate scores.
+            bool pvNode = beta - alpha > 1;
+            if (!pvNode && depth <= NnueRfpMaxDepth && Math.Abs(beta) < 29000 &&
+                staticEval - NnueRfpMargin * depth >= beta)
+            {
+                return beta;
+            }
+        }
+
         // Null Move Pruning (only if enabled for this difficulty)
-        if (currentConfig.useNullMovePruning && !isRoot && nullMoveAllowed && depth >= 3 && !board.IsInCheck() &&
+        if (currentConfig.useNullMovePruning && !isRoot && nullMoveAllowed && depth >= 3 && !inCheck &&
             beta > -29000 && // Don't null move when opponent has a forced mate
+            (!nnueActive || staticEval >= beta) && // NNUE: only when we're already at or above beta
             !IsPawnEndgame(board)) // Avoid null move in pawn endgames due to zugzwang
         {
             // Make null move
@@ -674,7 +708,8 @@ public class MainBot : IChessBot
         // Delta Pruning
         // If we're so far below alpha that even capturing the queen won't help, we can prune
         // This is the maximum material we could possibly gain from a single capture
-        const int deltaMargin = 900; // Queen value
+        // Queen value. NNUE values a queen higher (about 960) and its eval moves more after captures, so it needs more room.
+        int deltaMargin = nnueActive ? NnueQsDeltaMargin : 900;
         
         if (evaluation < alpha - deltaMargin)
         {
@@ -715,7 +750,7 @@ public class MainBot : IChessBot
                 }
                 
                 // Add a small margin for positional gains
-                const int futilityMargin = 50;
+                int futilityMargin = nnueActive ? NnueQsFutilityMargin : 50;
                 
                 // If even after capturing this piece we're still below alpha minus margin, skip it
                 if (evaluation + capturedPieceValue + futilityMargin < alpha)
